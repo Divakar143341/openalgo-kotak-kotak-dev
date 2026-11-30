@@ -39,6 +39,7 @@ from broker.kotak.streaming.sfeed_protocol import (
     split_batch,
 )
 from utils.logging import get_logger
+from utils.ws_connect import open_websocket_socket
 
 logger = get_logger(__name__)
 
@@ -166,19 +167,37 @@ class KotakSFeedWebSocket:
         """Start the connection in a background thread. Idempotent."""
 
         def _run():
+            sock = None
             try:
+                # Resolve and connect the transport here, then hand the ready
+                # socket to WebSocketApp. websocket-client aborts the whole
+                # attempt on the first address that fails with anything other
+                # than ECONNREFUSED, and this host publishes an unreachable
+                # IPv6 address ahead of its reachable ones - so letting the
+                # library resolve it meant the feed never connected at all.
+                # utils/ws_connect.py has the full account.
+                sock = open_websocket_socket(self.ws_url, prefer_ipv4=True)
                 self._ws = websocket.WebSocketApp(
                     self.ws_url,
                     on_open=self._handle_open,
                     on_message=self._handle_message,
                     on_error=self._handle_error,
                     on_close=self._handle_close,
+                    socket=sock,
                 )
+                # Ownership passes to WebSocketApp, which closes it on teardown.
+                sock = None
                 self._ws.run_forever(ping_interval=30, ping_timeout=10)
             except Exception as e:
                 logger.error(f"KotakSFeedWebSocket connection error: {e}")
                 if self._on_error:
                     self._on_error(e)
+            finally:
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
 
         thread = threading.Thread(target=_run, daemon=True, name="kotak-sfeed")
 
